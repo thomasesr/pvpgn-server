@@ -3,7 +3,11 @@
 
 
 #include "bn_types.h"
+#ifdef _MSC_VER
 #pragma pack(push, pack02, 1)
+#else
+#pragma pack(push, 1)
+#endif
 
 
 namespace pvpgn
@@ -123,7 +127,11 @@ namespace pvpgn
 }
 
 
+#ifdef _MSC_VER
 #pragma pack(pop, pack02)
+#else
+#pragma pack(pop)
+#endif
 
 
 #endif /* INCLUDED_D2DBS_D2GS_PROTOCOL_H */

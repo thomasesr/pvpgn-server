@@ -5,11 +5,16 @@
  *   add initialization routine and main loop of this program
  */
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
+#include <conio.h>
+#else
+#include "win_compat.h"
+#include <signal.h>
+#endif
 #include <stdio.h>
 #include <stdarg.h>
-#include <conio.h>
 #include <d2server.h>
 #include "d2gs.h"
 #include "eventlog.h"
@@ -31,20 +36,28 @@ using namespace pvpgn;
 BOOL D2GSCheckRunning(void);
 void pvpgn::d2gs::D2GSShutdown(unsigned int exitCode);
 
+#ifdef _WIN32
 /* CTRL+C or CTRL+Break signal handler */
 BOOL WINAPI ControlHandler(DWORD dwCtrlType);
-
+#else
+void ControlHandler(int signum);
+#endif
 
 /* some variables used just in this file */
 static DWORD			dwShutdownStatus = 0;
 static DWORD			dwShutdownTickCount = 0;
 
 
+#ifdef _WIN32
 /********************************************************************************
  * Main procedure begins here
  ********************************************************************************/
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInst, LPSTR lpCmdLine, int nCmdShow)
 {
+#else
+int main(int argc, char** argv)
+{
+#endif
 	DWORD	dwWait;
 
 	InitializeCriticalSection(&gsShutDown);
@@ -55,13 +68,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInst, LPSTR lpCmdLine, in
 	d2gsconf.enablegslog = TRUE;
 	D2GSEventLog("main", "Starting GS Server...");
 
+#ifdef _WIN32
 	/* setup signal capture */
 	SetConsoleCtrlHandler(ControlHandler, TRUE);
+#else
+	signal(SIGINT, ControlHandler);
+	signal(SIGTERM, ControlHandler);
+#endif
 
 	/* check if another instance is running */
 	if (D2GSCheckRunning()) {
 		D2GSEventLog("main", "Seems another server is running");
+#ifdef _WIN32
 		DoCleanup();
+#endif
 		return -1;
 	}
 
@@ -69,7 +89,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInst, LPSTR lpCmdLine, in
 	hStopEvent= CreateEvent(NULL, TRUE, FALSE, D2GS_STOP_EVENT_NAME);
 	if (!hStopEvent) {
 		D2GSEventLog("main", "failed create stop event object");
+#ifdef _WIN32
 		DoCleanup();
+#endif
 		return -1;
 	}
 
@@ -83,14 +105,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInst, LPSTR lpCmdLine, in
 	/* read configurations */
 	if (!D2GSReadConfig()) {
 		D2GSEventLog("main", "Failed getting configurations from registry");
+#ifdef _WIN32
 		DoCleanup();
+#endif
 		return -1;
 	}
 
 	/* create timer */
 	if (!D2GSTimerInitialize()) {
 		D2GSEventLog("main", "Failed Startup Timer");
+#ifdef _WIN32
 		DoCleanup();
+#endif
 		return -1;
 	}
 
@@ -98,21 +124,27 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInst, LPSTR lpCmdLine, in
 	if (!D2GEStartup()) {
 		D2GSEventLog("main", "Failed Startup Game Engine");
 		D2GSEventLog("main", "Please enable GELog, and see the message");
+#ifdef _WIN32
 		DoCleanup();
+#endif
 		return -1;
 	}
 
 	/* initialize the net connection */
 	if (!D2GSNetInitialize()) {
 		D2GSEventLog("main", "Failed Startup Net Connector");
+#ifdef _WIN32
 		DoCleanup();
+#endif
 		return -1;
 	}
 
 	/* administration console */
 	if (!D2GSAdminInitialize()) {
 		D2GSEventLog("main", "Failed Startup Administration Console");
+#ifdef _WIN32
 		DoCleanup();
+#endif
 		return -1;
 	}
 
@@ -121,7 +153,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInst, LPSTR lpCmdLine, in
 	if (!D2GSTimerInitialize())
 	{
 		D2GSEventLog("main", "Failed Startup Timer");
+#ifdef _WIN32
 		DoCleanup();
+#endif
 		return -1;
 	}
 
@@ -155,6 +189,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInst, LPSTR lpCmdLine, in
  *********************************************************************/
 BOOL D2GSCheckRunning(void)
 {
+#ifdef _WIN32
 	HANDLE	hMutex;
 
 	hD2GSMutex = NULL;
@@ -174,6 +209,9 @@ BOOL D2GSCheckRunning(void)
 			return TRUE;
 		}
 	}
+#else
+	return FALSE; // FIXME: Implement single instance check for Linux
+#endif
 
 } /* End of D2GServerCheckRun() */
 
@@ -198,6 +236,14 @@ BOOL WINAPI ControlHandler(DWORD dwCtrlType)
 
 } /* End of ControlHandler */
 
+#else // NOT _WIN32
+void ControlHandler(int signum)
+{
+	D2GSEventLog("ControlHandler", "Signal %d caught", signum);
+	DoCleanup();
+	exit(0);
+} /* End of ControlHandler */
+
 
 /*********************************************************************
  * Purpose: to close the server mutex
@@ -205,6 +251,7 @@ BOOL WINAPI ControlHandler(DWORD dwCtrlType)
  *********************************************************************/
 static void CloseServerMutex(void)
 {
+#ifdef _WIN32
 	if (hD2GSMutex) CloseHandle(hD2GSMutex);
 	hD2GSMutex = NULL;
 
@@ -269,7 +316,9 @@ namespace pvpgn
 				}
 			}
 
-			ExitProcess(exitCode);
+			DoCleanup();
+
+			exit(exitCode);
 		}
 
 

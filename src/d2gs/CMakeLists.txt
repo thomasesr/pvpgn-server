@@ -1,4 +1,4 @@
-add_executable(d2gs WIN32
+add_executable(d2gs
 	bn_types.h
 	callback.cpp
 	callback.h
@@ -41,14 +41,25 @@ add_executable(d2gs WIN32
 	versioncheck.h
 	watchdog.cpp
 	watchdog.h
-	D2Server.ico
-	d2server.rc
-	resource.h)
+)
+
+if(NOT WIN32)
+	target_sources(d2gs PRIVATE compat.cpp)
+endif()
+
+if(WIN32)
+	target_sources(d2gs PRIVATE
+		D2Server.ico
+		d2server.rc
+		resource.h)
+endif()
 
 target_compile_definitions(d2gs PRIVATE D2GS _USE_32BIT_TIME_T)
 
-target_link_libraries(d2gs PRIVATE common ws2_32 d2gelib)
-
+target_link_libraries(d2gs PRIVATE common d2gelib)
+if(WIN32)
+	target_link_libraries(d2gs PRIVATE ws2_32)
+endif()
 set_target_properties(d2gs
 	PROPERTIES
 		CXX_STANDARD 11

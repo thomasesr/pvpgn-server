@@ -1,8 +1,15 @@
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
 #include <winreg.h>
+#else
+#include "win_compat.h"
+#include <arpa/inet.h>
+#include <string.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
+
 #include "d2gs.h"
 #include "config.h"
 #include "eventlog.h"
@@ -14,6 +21,12 @@ namespace pvpgn
 
 	namespace d2gs
 	{
+
+#ifndef _WIN32
+		const int KEY_READ = 0;
+		const int KEY_SET_VALUE = 0;
+		#define HKEY_LOCAL_MACHINE (HKEY)0
+#endif
 
 		char gSomeBuffer[2048] = { 0 };
 
@@ -66,6 +79,8 @@ namespace pvpgn
 			{REGKEY_AUTOUPDATE_URL			, 04, gSomeBuffer	, gAutoUpdate.AutoUpdateUrl},
 			{0,0,0,0}
 		};
+
+#ifdef _WIN32
 
 		int D2GSLoadConfigFromReg(HKEY key, LPCSTR lpSubKey, ConfigMap* confs)
 		{
@@ -158,6 +173,67 @@ namespace pvpgn
 			RegkeyClose(hKey);
 			return result;
 		}
+
+#else // NOT _WIN32
+
+		// Stubs for Linux. A real implementation would parse a config file.
+		int RegkeyOpen(HKEY hKeyRoot, LPCTSTR lpSubKey, PHKEY hKey, REGSAM sam) { return FALSE; }
+		void RegkeyClose(HKEY hKey) { }
+		int RegkeyReadString(HKEY hKey, LPCTSTR name, char* buf, DWORD buflen) { return FALSE; }
+		int RegkeyReadDWORD(HKEY hKey, LPCTSTR name, DWORD* val) { return FALSE; }
+
+		int D2GSLoadConfigFromReg(HKEY key, LPCSTR lpSubKey, ConfigMap* confs)
+		{
+			D2GSEventLog("D2GSReadConfig", "Loading configuration from environment variables (Linux build)");
+
+			while (confs->KeyName != 0)
+			{
+				char env_name[256];
+				snprintf(env_name, sizeof(env_name), "D2GS_%s", confs->KeyName);
+
+				const char* value = getenv(env_name);
+				const char* source_value = value ? value : confs->DefaultValue;
+
+				if (value) {
+					D2GSEventLog("D2GSReadConfig", "Found env var '%s', using value '%s'", env_name, source_value);
+				}
+
+				switch (confs->Type)
+				{
+				case 1: // BOOL / DWORD
+				case 3: // DWORD
+					*((DWORD*)confs->ValuePtr) = atoi(source_value);
+					break;
+				case 4: // string
+				{
+					// This is a bit of a hack to get the size of the destination buffer.
+					// A better solution would be to store the size in the ConfigMap.
+					size_t dest_size = 256; // default size
+					if (strcmp(confs->KeyName, REGKEY_D2CSIP) == 0) dest_size = sizeof(d2gsconf.d2csipstr);
+					else if (strcmp(confs->KeyName, REGKEY_D2DBSIP) == 0) dest_size = sizeof(d2gsconf.d2dbsipstr);
+					else if (strcmp(confs->KeyName, REGKEY_ADMINPWD) == 0) dest_size = sizeof(d2gsconf.adminpwd);
+					else if (strcmp(confs->KeyName, REGKEY_D2CSSECRECT) == 0) dest_size = sizeof(d2gsconf.d2cssecrect);
+					else if (strcmp(confs->KeyName, REGKEY_MOTD) == 0) dest_size = sizeof(d2gsconf.motd);
+					else if (strcmp(confs->KeyName, REGKEY_SERVER_CONF_FILE) == 0) dest_size = sizeof(d2gsconf.serverconffile);
+					else if (strcmp(confs->KeyName, REGKEY_AUTOUPDATE_URL) == 0) dest_size = sizeof(gAutoUpdate.AutoUpdateUrl);
+
+					strncpy((char*)confs->ValuePtr, source_value, dest_size - 1);
+					((char*)confs->ValuePtr)[dest_size - 1] = '\0';
+					break;
+				}
+					break;
+				case 9: // WORD port
+					*((WORD*)confs->ValuePtr) = (WORD)atoi(source_value);
+					break;
+				case 10: // IP string to DWORD
+					*(DWORD*)(confs->ValuePtr) = inet_addr(source_value);
+					break;
+				}
+				confs++;
+			}
+			return TRUE;
+		}
+#endif
 
 		int D2GSReadConfig(void)
 		{
@@ -261,6 +337,9 @@ namespace pvpgn
 		{
 			DWORD	dwLen;
 			LONG	lReturn;
+#ifdef _WIN32
+			const int REG_SZ = 1;
+#endif
 
 			if ((!hKey) || (!name))	return FALSE;
 			dwLen = strlen(buf) + 1;
@@ -281,6 +360,9 @@ namespace pvpgn
 		{
 			DWORD	dwVal, dwLen;
 			LONG	lReturn;
+#ifdef _WIN32
+			const int REG_DWORD = 4;
+#endif
 
 			if ((!hKey) || (!name))	return FALSE;
 			dwVal = val;

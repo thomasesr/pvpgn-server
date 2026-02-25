@@ -1,7 +1,14 @@
 #include "server.h"
 
-#include <Windows.h>
-
+#ifdef _WIN32
+#include <windows.h>
+#include <conio.h>
+#else
+#include "win_compat.h"
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#endif
 #include "eventlog.h"
 #include "vars.h"
 

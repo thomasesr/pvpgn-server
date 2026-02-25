@@ -28,7 +28,11 @@
 
 #ifdef D2GS
 # include "bn_types.h"
+#ifdef _MSC_VER
 #pragma pack(push, pack01, 1)
+#else
+#pragma pack(push, 1)
+#endif
 #endif
 
 namespace pvpgn
@@ -209,7 +213,11 @@ namespace pvpgn
 	} t_d2gs_d2cs_closegame;
 
 #ifdef D2GS
+#ifdef _MSC_VER
 #pragma pack(pop, pack01)
+#else
+#pragma pack(pop)
+#endif
 #endif
 
 }

@@ -2,6 +2,12 @@
 #define INCLUDED_CONFIG_H
 
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include "win_compat.h"
+#endif
+
 namespace pvpgn
 {
 
@@ -53,12 +59,14 @@ namespace pvpgn
 
 /* functions */
 		int  D2GSReadConfig(void);
+#ifdef _WIN32
 		int  RegkeyOpen(HKEY hKeyRoot, LPCTSTR lpSubKey, PHKEY hKey, REGSAM sam);
 		void RegkeyClose(HKEY hKey);
 		int  RegkeyReadString(HKEY hKey, LPCTSTR name, char* buf, DWORD buflen);
 		int  RegkeyReadDWORD(HKEY hKey, LPCTSTR name, DWORD* val);
 		int  RegkeyWriteString(HKEY hKey, LPCTSTR name, LPCSTR buf);
 		int  RegkeyWriteDWORD(HKEY hKey, LPCTSTR name, DWORD val);
+#endif
 		/* setting value in the registry */
 		int  D2GSSetConfigDWORD(LPCSTR keyname, DWORD dwVal);
 		int  D2GSSetConfigString(LPCSTR keyname, LPCSTR str);

@@ -1,5 +1,16 @@
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
+#else
+#include "win_compat.h"
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/select.h>
+#include <unistd.h>
+#include <fcntl.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <d2server.h>
@@ -24,8 +35,6 @@ namespace pvpgn
 		/* vars */
 		static u_int	sockCS = INVALID_SOCKET;	/* socket connect to D2CS */
 		static u_int	sockDBS = INVALID_SOCKET;	/* socket connect to D2DBS */
-		static WSAEVENT	hRecvCS = NULL;
-		static WSAEVENT	hRecvDBS = NULL;
 		static HANDLE	hStopEvent = NULL;
 		static BOOL		bConnectedToCS = FALSE;
 		static BOOL		bConnectedToDBS = FALSE;
@@ -61,9 +70,11 @@ namespace pvpgn
 		 *********************************************************************/
 		int D2GSNetInitialize(void)
 		{
+#ifdef _WIN32
 			WORD		wVersionRequested;
 			WSADATA		wsaData;
 			int			err;
+#endif
 			DWORD		dwThreadId;
 			DWORD		tick;
 
@@ -92,6 +103,7 @@ namespace pvpgn
 			d2netstat.d2cs.tick = tick;
 			d2netstat.d2dbs.tick = tick;
 
+#ifdef _WIN32
 			/* initialize */
 			wVersionRequested = MAKEWORD(2, 0);
 			err = WSAStartup(wVersionRequested, &wsaData);
@@ -100,11 +112,7 @@ namespace pvpgn
 				D2GSEventLog("D2GSNetInitialize", "Error in initializing Winsock DLL");
 				return FALSE;
 			}
-
-			/* create event object for packet receiving from D2CS or D2DBS */
-			hRecvCS = WSACreateEvent();
-			hRecvDBS = WSACreateEvent();
-			if (!hRecvCS || !hRecvDBS) return FALSE;
+#endif
 
 			/* create thread to process net event */
 			ghNetThread = CreateThread(NULL, 0, D2GSNetProcessor, NULL, 0, &dwThreadId);
@@ -146,14 +154,14 @@ namespace pvpgn
 					CloseHandle(ghNetThread);
 					ghNetThread = NULL;
 				}
-				if (bConnectedToCS) CloseConnectionToD2CS();
-				if (hRecvCS) WSACloseEvent(hRecvCS);
-				if (hRecvDBS) WSACloseEvent(hRecvDBS);
+                if (bConnectedToCS) CloseConnectionToD2CS();
+                if (bConnectedToDBS) CloseConnectionToD2DBS();
 				CloseHandle(hStopEvent);
 				hStopEvent = NULL;
 			}
-
+#ifdef _WIN32
 			WSACleanup();
+#endif
 
 			/* destroy all the CriticalSection Objects */
 			DeleteCriticalSection(&csNet);
@@ -171,25 +179,12 @@ namespace pvpgn
 		{
 			u_int				sock;
 			struct sockaddr_in	sin;
-			WSAEVENT			hConnEvent;
-			WSANETWORKEVENTS	NetEvents;
-			DWORD				dwWait;
-			HANDLE				hEvents[4];
 			DWORD				flag;
 			BOOL				keepalive;
 			int					bufsize, optlen;
 
-
 			flag = (DWORD)lpParameter;
 
-			if (bConnectedToCS) CloseConnectionToD2CS();
-			hConnEvent = WSACreateEvent();
-			if (hConnEvent == WSA_INVALID_EVENT)
-			{
-				D2GSEventLog("D2GSConnectToD2xS",
-					"Can't WSACreateEvent. Code: %d", WSAGetLastError());
-				return FALSE;
-			}
 
 			/* create new socket */
 			while (WaitForSingleObject(hStopEvent, 0) != WAIT_OBJECT_0)
@@ -215,14 +210,6 @@ namespace pvpgn
 			/* try to coonnect to D2xS */
 			while (WaitForSingleObject(hStopEvent, 0) != WAIT_OBJECT_0)
 			{
-				if (WSAEventSelect(sock, hConnEvent, FD_CONNECT))
-				{
-					D2GSEventLog("D2GSConnectToD2xS",
-						"Failed in WSAEventSelect when connecting. Code: %d", WSAGetLastError());
-					Sleep(DEFAULT_CONNECT_INTERVAL);
-					continue;
-				}
-
 				ZeroMemory(&sin, sizeof(sin));
 				sin.sin_family = PF_INET;
 				if (flag == D2CSERVER)
@@ -235,56 +222,66 @@ namespace pvpgn
 					sin.sin_addr.s_addr = d2gsconf.d2dbsip;
 					sin.sin_port = d2gsconf.d2dbsport;
 				}
+
+#ifndef _WIN32
+                // Set socket to non-blocking for Linux
+                int flags = fcntl(sock, F_GETFL, 0);
+                fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+#endif
+
 				if (connect(sock, (struct sockaddr*)&sin, sizeof(sin)) != 0)
 				{
-					if (WSAGetLastError() != WSAEWOULDBLOCK)
+#ifdef _WIN32
+                    if (WSAGetLastError() != WSAEWOULDBLOCK)
+#else
+                    if (errno != EINPROGRESS)
+#endif
 					{
 						D2GSEventLog("D2GSConnectToD2xS",
-							"Can't connect to %s. Code: %d", WSAGetLastError(),
-							(flag == D2CSERVER) ? "D2CS" : "D2DBS");
+							"Can't connect to %s. Code: %d", (flag == D2CSERVER) ? "D2CS" : "D2DBS", WSAGetLastError());
 						Sleep(DEFAULT_CONNECT_INTERVAL);
 						continue;
 					}
-				}
 
-				while (WaitForSingleObject(hStopEvent, 0) != WAIT_OBJECT_0)
-				{
-					hEvents[0] = hStopEvent;
-					hEvents[1] = hConnEvent;
-					dwWait = WSAWaitForMultipleEvents(2, hEvents, FALSE, INFINITE, FALSE);
-					if (dwWait == WSA_WAIT_TIMEOUT) continue;
-					else if (dwWait == WSA_WAIT_EVENT_0) break;
-					else if (dwWait == (WSA_WAIT_EVENT_0 + 1))
-					{
-						if (WSAEnumNetworkEvents(sock, hConnEvent, &NetEvents))
-						{
-							D2GSEventLog("D2GSConnectToD2xS",
-								"Failed in WSAEnumNetworkEvents. Code: %d", WSAGetLastError());
-							break;
-						}
-						if (NetEvents.lNetworkEvents & FD_CONNECT)
-						{
-							if (NetEvents.iErrorCode[FD_CONNECT_BIT]) break;
-							if (flag == D2CSERVER)
-							{
-								sockCS = sock;
-								bConnectedToCS = TRUE;
-							}
-							else
-							{
-								sockDBS = sock;
-								bConnectedToDBS = TRUE;
-							}
-						}
-						else break;
-						break;
-					}
-				}
+                    // Use select to wait for connection to complete
+                    fd_set writefds;
+                    FD_ZERO(&writefds);
+                    FD_SET(sock, &writefds);
+                    struct timeval tv;
+                    tv.tv_sec = 5; // 5 second timeout
+                    tv.tv_usec = 0;
+
+                    int result = select(sock + 1, NULL, &writefds, NULL, &tv);
+                    if (result > 0 && FD_ISSET(sock, &writefds)) {
+                        int error = 0;
+                        socklen_t len = sizeof(error);
+                        if (getsockopt(sock, SOL_SOCKET, SO_ERROR, (char*)&error, &len) == 0 && error == 0) {
+                            // Connection successful
+                        } else {
+                            // Connection failed
+                            D2GSEventLog("D2GSConnectToD2xS", "connect failed during select. Code: %d", error);
+                            Sleep(DEFAULT_CONNECT_INTERVAL);
+                            continue;
+                        }
+                    } else {
+                        // select timeout or error
+                        D2GSEventLog("D2GSConnectToD2xS", "select timeout or error during connect");
+                        Sleep(DEFAULT_CONNECT_INTERVAL);
+                        continue;
+                    }
+                }
+
+                if (flag == D2CSERVER) {
+                    sockCS = sock;
+                    bConnectedToCS = TRUE;
+                } else {
+                    sockDBS = sock;
+                    bConnectedToDBS = TRUE;
+                }
 
 				if ((flag == D2CSERVER) && bConnectedToCS)
 				{
-					D2GSEventLog("D2GSConnectToD2xS", "Connected to D2CS Successfully");
-					WSAEventSelect(sock, hConnEvent, 0);
+					D2GSEventLog("D2GSConnectToD2xS", "Connected to D2CS successfully");
 					D2GSSendClassToD2CS();
 					D2GSSendNetData(&nsbCS);
 					break;
@@ -292,7 +289,6 @@ namespace pvpgn
 				else if ((flag != D2CSERVER) && bConnectedToDBS)
 				{
 					D2GSEventLog("D2GSConnectToD2xS", "Connected to D2DBS Successfully");
-					WSAEventSelect(sock, hConnEvent, 0);
 					D2GSSendClassToD2DBS();
 					D2GSSendNetData(&nsbDBS);
 					break;
@@ -312,7 +308,6 @@ namespace pvpgn
 				D2GSEventLog("D2GSConnectToD2xS", "Cancel connecting to D2CS");
 				if (sock != INVALID_SOCKET) CloseConnectionToD2CS();
 			}
-			WSACloseEvent(hConnEvent);
 			return TRUE;
 
 		} /* End of D2GSConnectToD2xS() */
@@ -499,119 +494,80 @@ namespace pvpgn
 		 *********************************************************************/
 		int D2GSNetRecvPacket(void)
 		{
-			WSAEVENT			hEvents[4];
-			DWORD				dwWait;
-			WSANETWORKEVENTS	NetEvents;
 			char				buffer[8192];
 			int					val;
 			int					retval;
+            fd_set readfds, writefds;
+            int max_fd = 0;
+            struct timeval tv;
 
 			if (!bConnectedToCS) return ERROR_D2CS_CONNCLOSE;
+            if (!bConnectedToDBS) return ERROR_D2DBS_CONNCLOSE;
 
-			if (WSAEventSelect(sockCS, hRecvCS, FD_READ | FD_WRITE | FD_CLOSE))
-			{
-				D2GSEventLog("D2GSNetRecvPacket",
-					"Failed in WSAEventSelect(). Code %u", WSAGetLastError());
-				return ERROR_D2GSNET_RECV_TIMEOUT;
-			}
-			if (WSAEventSelect(sockDBS, hRecvDBS, FD_READ | FD_WRITE | FD_CLOSE))
-			{
-				D2GSEventLog("D2GSNetRecvPacket",
-					"Failed in WSAEventSelect(). Code %u", WSAGetLastError());
-				return ERROR_D2GSNET_RECV_TIMEOUT;
-			}
+            FD_ZERO(&readfds);
+            FD_ZERO(&writefds);
 
-			hEvents[0] = hStopEvent;
-			hEvents[1] = hRecvCS;
-			hEvents[2] = hRecvDBS;
+            FD_SET(sockCS, &readfds);
+            if (sockCS > max_fd) max_fd = sockCS;
+            if (!nsbCS.writable) {
+                FD_SET(sockCS, &writefds);
+            }
+
+            FD_SET(sockDBS, &readfds);
+            if (sockDBS > max_fd) max_fd = sockDBS;
+            if (!nsbDBS.writable) {
+                FD_SET(sockDBS, &writefds);
+            }
+
+            tv.tv_sec = 0;
+            tv.tv_usec = 100 * 1000; // 100ms
+
 			retval = ERROR_D2GSNET_RECV_TIMEOUT;
-			dwWait = WSAWaitForMultipleEvents(3, hEvents, FALSE, 100, FALSE);
-			if (dwWait == WSA_WAIT_TIMEOUT)
+			val = select(max_fd + 1, &readfds, &writefds, NULL, &tv);
+
+			if (val < 0) {
+                D2GSEventLog("D2GSNetRecvPacket", "select() error: %d", WSAGetLastError());
+                return ERROR_D2CS_WAITEVENT;
+            }
+            if (val == 0) {
 				return D2GS_WAIT_TIMEOUT;
-			else if (dwWait == WSA_WAIT_EVENT_0 || dwWait == WAIT_IO_COMPLETION)
-			{
-				return ERROR_D2GSNET_RECV_TIMEOUT;
-			}
-			else if (dwWait == WSA_WAIT_EVENT_0 + 1)
-			{
-				/*************************************************************************/
-				/* data from D2CS */
-				if (WSAEnumNetworkEvents(sockCS, hRecvCS, &NetEvents))
-				{
-					D2GSEventLog("D2GSNetRecvPacket",
-						"Failed in WSAEnumNetworkEvents. Code: %d", WSAGetLastError());
-					return ERROR_D2CS_ENUMNETEVENT;
-				}
-				if (NetEvents.lNetworkEvents & FD_CLOSE)
-					return ERROR_D2CS_CONNCLOSE;
-				if (NetEvents.lNetworkEvents & FD_WRITE)
-				{
-					if (NetEvents.iErrorCode[FD_WRITE_BIT])
-						return ERROR_D2CS_CONNCLOSE;
-					nsbCS.writable = TRUE;
-					D2GSEventLog("D2GSNetRecvPacket", "CS socket become writable");
-					retval = 0;
-				}
-				if (NetEvents.lNetworkEvents & FD_READ)
-				{
-					if (NetEvents.iErrorCode[FD_READ_BIT])
-						return ERROR_D2CS_CONNCLOSE;
-					/* now can read the data */
-					val = recv(sockCS, buffer, sizeof(buffer), 0);
-					if (val < 0)
-					{
-						D2GSEventLog("D2GSNetRecvPacket",
-							"Error in recv() with socket to D2CS. Code: %d", WSAGetLastError());
-						return ERROR_D2CS_RECV;
-					}
-					else if (val == 0)
-						return ERROR_D2CS_CONNCLOSE;
-					NRBAddNewData(&nrbCS, buffer, val);
-					retval = 0;
-				}
-				/*************************************************************************/
-			}
-			else if (dwWait == WSA_WAIT_EVENT_0 + 2)
-			{
-				/*************************************************************************/
-				/* data from D2DBS */
-				if (WSAEnumNetworkEvents(sockDBS, hRecvDBS, &NetEvents))
-				{
-					D2GSEventLog("D2GSNetRecvPacket",
-						"Failed in WSAEnumNetworkEvents. Code: %d", WSAGetLastError());
-					return ERROR_D2DBS_ENUMNETEVENT;
-				}
-				if (NetEvents.lNetworkEvents & FD_CLOSE)
-					return ERROR_D2DBS_CONNCLOSE;
-				if (NetEvents.lNetworkEvents & FD_WRITE)
-				{
-					if (NetEvents.iErrorCode[FD_WRITE_BIT])
-						return ERROR_D2CS_CONNCLOSE;
-					nsbCS.writable = TRUE;
-					D2GSEventLog("D2GSNetRecvPacket", "DBS socket become writable");
-					retval = 0;
-				}
-				if (NetEvents.lNetworkEvents & FD_READ)
-				{
-					if (NetEvents.iErrorCode[FD_READ_BIT])
-						return ERROR_D2DBS_CONNCLOSE;
-					/* now can read the data */
-					val = recv(sockDBS, buffer, sizeof(buffer), 0);
-					if (val < 0)
-					{
-						D2GSEventLog("D2GSNetRecvPacket",
-							"Error in recv() with socket to D2DBS. Code: %d", WSAGetLastError());
-						return ERROR_D2DBS_RECV;
-					}
-					else if (val == 0)
-						return ERROR_D2DBS_CONNCLOSE;
-					NRBAddNewData(&nrbDBS, buffer, val);
-					retval = 0;
-				}
-				/*************************************************************************/
-			}
-			else
-				return ERROR_D2CS_WAITEVENT;
+            }
+
+            if (FD_ISSET(sockCS, &readfds)) {
+                val = recv(sockCS, buffer, sizeof(buffer), 0);
+                if (val < 0) {
+                    D2GSEventLog("D2GSNetRecvPacket", "Error in recv() with socket to D2CS. Code: %d", WSAGetLastError());
+                    return ERROR_D2CS_RECV;
+                } else if (val == 0) {
+                    return ERROR_D2CS_CONNCLOSE;
+                }
+                NRBAddNewData(&nrbCS, buffer, val);
+                retval = 0;
+            }
+
+            if (FD_ISSET(sockDBS, &readfds)) {
+                val = recv(sockDBS, buffer, sizeof(buffer), 0);
+                if (val < 0) {
+                    D2GSEventLog("D2GSNetRecvPacket", "Error in recv() with socket to D2DBS. Code: %d", WSAGetLastError());
+                    return ERROR_D2DBS_RECV;
+                } else if (val == 0) {
+                    return ERROR_D2DBS_CONNCLOSE;
+                }
+                NRBAddNewData(&nrbDBS, buffer, val);
+                retval = 0;
+            }
+
+            if (FD_ISSET(sockCS, &writefds)) {
+                nsbCS.writable = TRUE;
+                D2GSEventLog("D2GSNetRecvPacket", "CS socket become writable");
+                retval = 0;
+            }
+
+            if (FD_ISSET(sockDBS, &writefds)) {
+                nsbDBS.writable = TRUE;
+                D2GSEventLog("D2GSNetRecvPacket", "DBS socket become writable");
+                retval = 0;
+            }
 
 			return retval;
 
@@ -970,7 +926,7 @@ namespace pvpgn
 		int D2GSGetSockName(int server, DWORD* ipaddr, DWORD* port)
 		{
 			u_int				sock;
-			struct sockaddr_in	name;
+			struct sockaddr_in	name = {0};
 			int					namelen;
 
 			if (server == D2CSERVER) sock = sockCS;
@@ -978,7 +934,7 @@ namespace pvpgn
 			*ipaddr = *port = 0;
 
 			namelen = sizeof(name);
-			if (getsockname(sock, (struct sockaddr*)&name, &namelen))
+			if (getsockname(sock, (struct sockaddr*)&name, (socklen_t*)&namelen))
 			{
 				*ipaddr = 0;
 				*port = 0;

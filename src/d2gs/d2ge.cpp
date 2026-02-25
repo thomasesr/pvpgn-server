@@ -1,8 +1,15 @@
+#ifdef _WIN32
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <conio.h>
 #include <time.h>
+#else
+#include "win_compat.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#endif
 #include <d2server.h>
 #include "d2gs.h"
 #include "d2ge.h"
@@ -282,7 +289,9 @@ namespace pvpgn
 				SetEvent(hEvent);
 				bGERunning = TRUE;
 				hGEThread = hObjects[1];
+#ifdef _WIN32
 				SetThreadAffinityMask(hObjects[1], d2gsconf.multicpumask);
+#endif
 			}
 			else
 			{

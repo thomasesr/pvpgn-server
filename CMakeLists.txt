@@ -15,9 +15,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(WITH_BNETD "compile the bnetd target" ON)
 option(WITH_D2CS "compile the d2cs target" ON)
 option(WITH_D2DBS "compile the d2dbs target" ON)
-if(WIN32)
-	option(WITH_D2GS "compile the d2gs 1.13c (beta/unstable) target" ON)
-endif(WIN32)
+option(WITH_D2GS "compile the d2gs 1.13c (beta/unstable) target" OFF)
 option(WITH_LUA "enable Lua support" OFF)
 if(WIN32)
 	option(WITH_WIN32_GUI "enable GUI building (default on)" ON)
@@ -97,4 +95,3 @@ configure_file(
 
 add_custom_target(purge
     COMMAND ${CMAKE_COMMAND} -P ${CMAKE_MODULE_PATH}/cmake_purge.cmake)
-
